@@ -144,14 +144,11 @@ namespace StageTourCustomSongs.Charts
 
             // Beat lines
             long lastTick = Math.Max(tm.ToTick(p.EndUs), raw.EndTick ?? 0);
-            if (raw.Beats.Count > 0)
-            {
-                foreach (var (tick, type) in raw.Beats) p.Beats.Add((tm.ToUs(tick), type));
-            }
-            else
-            {
-                GenerateBeats(raw, tm, lastTick, p.Beats);
-            }
+            var beats = new List<(long tick, RawBeat type)>();
+            if (raw.Beats.Count > 0) beats.AddRange(raw.Beats);
+            else GenerateBeats(raw, lastTick, beats);
+            ExtendPastLastNote(beats, raw.Resolution, tm.ToTick(noteEnd));
+            foreach (var (tick, type) in beats) p.Beats.Add((tm.ToUs(tick), type));
             return p;
         }
 
@@ -300,7 +297,40 @@ namespace StageTourCustomSongs.Charts
 
         // ------------------------------------------------------------------ beats
 
-        private static void GenerateBeats(RawChart raw, TempoMap tm, long lastTick, List<(long, RawBeat)> beats)
+        /// <summary>
+        /// The game's drum intensity radar throws when a note falls after the last measure line.
+        /// Rock Band BEAT tracks often stop a beat or two before the final drum hit, so keep adding
+        /// beats at the track's last spacing until a measure line lies past the last note.
+        /// </summary>
+        private static void ExtendPastLastNote(List<(long tick, RawBeat type)> beats, long res, long lastNoteTick)
+        {
+            beats.Sort((a, b) => a.tick.CompareTo(b.tick));
+            int lastMeasure = beats.FindLastIndex(b => b.type == RawBeat.Measure);
+            if (lastMeasure >= 0 && beats[lastMeasure].tick > lastNoteTick) return;
+
+            long beatLen = beats.Count >= 2 ? beats[^1].tick - beats[^2].tick : res;
+            if (beatLen <= 0) beatLen = res;
+            int perMeasure = 4;
+            int prevMeasure = lastMeasure > 0 ? beats.FindLastIndex(lastMeasure - 1, b => b.type == RawBeat.Measure) : -1;
+            if (prevMeasure >= 0) perMeasure = lastMeasure - prevMeasure;
+
+            long t = beats.Count > 0 ? beats[^1].tick : 0;
+            int sinceMeasure = lastMeasure >= 0 ? beats.Count - 1 - lastMeasure : perMeasure - 1;
+            while (true)
+            {
+                t += beatLen;
+                sinceMeasure++;
+                bool measure = sinceMeasure >= perMeasure;
+                beats.Add((t, measure ? RawBeat.Measure : RawBeat.Strong));
+                if (measure)
+                {
+                    sinceMeasure = 0;
+                    if (t > lastNoteTick) break;
+                }
+            }
+        }
+
+        private static void GenerateBeats(RawChart raw, long lastTick, List<(long, RawBeat)> beats)
         {
             var sigs = raw.TimeSigs;
             long res = raw.Resolution;
@@ -313,7 +343,7 @@ namespace StageTourCustomSongs.Charts
                 long beatTicks = Math.Max(1, res * 4 / den);
                 int beatIndex = 0;
                 for (long t = start; t < stop; t += beatTicks, beatIndex++)
-                    beats.Add((tm.ToUs(t), beatIndex % num == 0 ? RawBeat.Measure : RawBeat.Strong));
+                    beats.Add((t, beatIndex % num == 0 ? RawBeat.Measure : RawBeat.Strong));
             }
         }
 
