@@ -193,7 +193,8 @@ namespace StageTourCustomSongs.Audio
             [DllImport(Dll)] public static extern int FMOD_Sound_GetLength(IntPtr sound, out uint length, uint unit);
             [DllImport(Dll)] public static extern int FMOD_Sound_GetFormat(IntPtr sound, out int type, out int format, out int channels, out int bits);
             [DllImport(Dll)] public static extern int FMOD_Sound_GetDefaults(IntPtr sound, out float frequency, out int priority);
-            [DllImport(Dll)] public static extern int FMOD_Sound_ReadData(IntPtr sound, void* buffer, uint length, out uint read);
+            [DllImport(Dll)] public static extern int FMOD_Sound_Lock(IntPtr sound, uint offset, uint length, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
+            [DllImport(Dll)] public static extern int FMOD_Sound_Unlock(IntPtr sound, IntPtr ptr1, IntPtr ptr2, uint len1, uint len2);
         }
 
         internal static IntPtr CoreSystem()
