@@ -99,7 +99,10 @@ namespace StageTourCustomSongs
 
         private static void LoadChart_Postfix(SongEntryExtensions.__c__DisplayClass1_0 __instance, Chart __result)
         {
-            if (_dumped || LastChartWasCustom || __result == null || !Plugin.DumpOfficialChart.Value) return;
+            if (LastChartWasCustom || __result == null || !Plugin.DumpOfficialChart.Value) return;
+            try { VocalDump.Dump(__instance.song, __result); }
+            catch (Exception e) { Plugin.L.LogWarning("Vocal dump failed: " + e.Message); }
+            if (_dumped) return;
             _dumped = true;
             try { ChartDump.Dump(__instance.song, __result); }
             catch (Exception e) { Plugin.L.LogWarning("Chart dump failed: " + e.Message); }

@@ -25,6 +25,7 @@ namespace StageTourCustomSongs.Charts
         {
             var chart = new RawChart { IsMidi = true };
             var tracks = ReadFile(data, chart);
+            RawVocals harm1 = null;
 
             foreach (var t in tracks)
             {
@@ -43,6 +44,12 @@ namespace StageTourCustomSongs.Charts
                     case "PART DRUMS":
                         chart.Drums ??= ParseDrums(t, ini);
                         break;
+                    case "PART VOCALS":
+                        chart.Vocals ??= ParseVocals(t);
+                        break;
+                    case "HARM1":
+                        harm1 ??= ParseVocals(t);
+                        break;
                     case "EVENTS":
                         ParseEvents(t, chart);
                         break;
@@ -55,6 +62,8 @@ namespace StageTourCustomSongs.Charts
                         break;
                 }
             }
+            // Stage Tour has a single lead vocal part; fall back to the top harmony line.
+            if ((chart.Vocals == null || chart.Vocals.IsEmpty) && harm1 != null && !harm1.IsEmpty) chart.Vocals = harm1;
             chart.Beats.Sort((a, b) => a.tick.CompareTo(b.tick));
             return chart;
         }
@@ -358,6 +367,30 @@ namespace StageTourCustomSongs.Charts
         }
 
         // ------------------------------------------------------------------ events
+
+        // ------------------------------------------------------------------ vocals
+
+        /// <summary>PART VOCALS / HARMx: notes 36..84 are sung (or spoken) notes, 105/106 phrases, 116 overdrive.</summary>
+        private static RawVocals ParseVocals(MidiTrack t)
+        {
+            var v = new RawVocals();
+            foreach (var n in t.Notes)
+            {
+                if (n.Note >= 36 && n.Note <= 84)
+                    v.Notes.Add(new RawVocalNote { Tick = n.Start, Length = Math.Max(1, n.End - n.Start), Pitch = n.Note });
+            }
+            v.Phrases.AddRange(Ranges(t, 105));
+            v.Phrases.AddRange(Ranges(t, 106));
+            v.Phrases.Sort((a, b) => a.Start.CompareTo(b.Start));
+            v.StarPower.AddRange(Ranges(t, 116));
+            foreach (var (tick, text) in t.Texts)
+            {
+                var s = text.Trim();
+                if (s.Length == 0 || s.StartsWith("[")) continue; // [play], [idle], ... animation events
+                v.Lyrics.Add((tick, s));
+            }
+            return v;
+        }
 
         private static void ParseEvents(MidiTrack t, RawChart chart)
         {

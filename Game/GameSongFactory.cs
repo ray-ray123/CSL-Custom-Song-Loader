@@ -10,6 +10,7 @@ using RebirthCommon.Parsing;
 using RebirthCommon.Parsing.Drums;
 using RebirthCommon.Parsing.GamePad;
 using RebirthCommon.Parsing.Guitar;
+using RebirthCommon.Parsing.Vocals;
 using RebirthCommon.Song;
 using StageTourCustomSongs.Charts;
 using StageTourCustomSongs.Library;
@@ -266,13 +267,24 @@ namespace StageTourCustomSongs.Game
                 chart = GameChartBuilder.Build(p);
                 var ratings = new List<float>();
 
-                if (p.Guitar != null) { di.LeadGuitar = GuitarRadar(chart.FiveFretGuitar, ratings); }
-                if (p.Rhythm != null) { di.RhythmGuitar = GuitarRadar(chart.FiveFretRhythm, ratings); }
+                // Each instrument on its own, so one failing radar doesn't drop the others' ratings.
+                if (p.Guitar != null) Try(s, "lead", () => di.LeadGuitar = GuitarRadar(chart.FiveFretGuitar, ratings));
+                if (p.Rhythm != null) Try(s, "rhythm", () => di.RhythmGuitar = GuitarRadar(chart.FiveFretRhythm, ratings));
                 if (p.Drums != null)
                 {
-                    var g = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, ratings);
-                    di.Drums = g;
-                    if (!p.Drums.Legacy) di.ProDrums = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, null);
+                    Try(s, "drums", () =>
+                    {
+                        di.Drums = DrumRadar(s, chart.FourLaneDrums, chart.BeatMap.Measure, ratings);
+                        if (!p.Drums.Legacy) di.ProDrums = DrumRadar(s, chart.FourLaneDrums, chart.BeatMap.Measure, null);
+                    });
+                }
+                if (p.Vocals != null)
+                {
+                    var pv = p.Vocals;
+                    var vr = new VocalsIntensityRadar { Rating = pv.Rating, Density = pv.Density, Peak = pv.Peak, Pitch = pv.PitchRating };
+                    Plugin.Verbose($"[{s.Title}] vocal ratings: {vr.Rating} (density {vr.Density}, peak {vr.Peak}, pitch {vr.Pitch})");
+                    di.Vocals = Il2CppUtil.Nullable(vr);
+                    ratings.Add(vr.Rating);
                 }
                 if (p.FourPad != null)
                 {
@@ -305,16 +317,42 @@ namespace StageTourCustomSongs.Game
             return g;
         }
 
-        private static RadarGroup<DrumsIntensityRadar> DrumRadar(FourLaneDrumTrack track, RebirthCommon.Lists.NativeList<Microseconds> measures, List<float> ratings)
+        private static void Try(CustomSong s, string part, Action body)
+        {
+            try { body(); }
+            catch (Exception e) { Plugin.L.LogWarning($"[{s.Title}] could not compute the {part} rating: {e.Message}"); }
+        }
+
+        private static RadarGroup<DrumsIntensityRadar> DrumRadar(CustomSong s, FourLaneDrumTrack track, RebirthCommon.Lists.NativeList<Microseconds> measures, List<float> ratings)
         {
             var g = new RadarGroup<DrumsIntensityRadar>();
-            var e = DrumsIntensityRadar.Process(track.Expert, measures);
-            g.Expert = Il2CppUtil.Nullable(e);
-            g.Hard = Il2CppUtil.Nullable(DrumsIntensityRadar.Process(track.Hard, measures));
-            g.Medium = Il2CppUtil.Nullable(DrumsIntensityRadar.Process(track.Medium, measures));
-            g.Easy = Il2CppUtil.Nullable(DrumsIntensityRadar.Process(track.Easy, measures));
-            ratings?.Add(e.Rating);
+            DrumsIntensityRadar? Diff(string name, RebirthCommon.Lists.NativeList<Il2CppSystem.ValueTuple<RebirthCommon.Parsing.ChartTime, DrumNote>> notes)
+            {
+                try { return DrumsIntensityRadar.Process(notes, measures); }
+                catch (Exception e)
+                {
+                    Plugin.L.LogWarning($"[{s.Title}] drum rating failed on {name} ({DrumDebug(notes, measures)}): {e.Message}");
+                    return null;
+                }
+            }
+            var ex = Diff("expert", track.Expert);
+            if (ex is { } e) { g.Expert = Il2CppUtil.Nullable(e); ratings?.Add(e.Rating); }
+            if (Diff("hard", track.Hard) is { } h) g.Hard = Il2CppUtil.Nullable(h);
+            if (Diff("medium", track.Medium) is { } m) g.Medium = Il2CppUtil.Nullable(m);
+            if (Diff("easy", track.Easy) is { } ez) g.Easy = Il2CppUtil.Nullable(ez);
             return g;
+        }
+
+        private static unsafe string DrumDebug(RebirthCommon.Lists.NativeList<Il2CppSystem.ValueTuple<RebirthCommon.Parsing.ChartTime, DrumNote>> notes, RebirthCommon.Lists.NativeList<Microseconds> measures)
+        {
+            try
+            {
+                long T<T2>(RebirthCommon.Lists.NativeList<T2> l, int i) where T2 : new() => *(long*)Il2CppUtil.ListElement(l, i, out _);
+                string n = notes.Count == 0 ? "no notes" : $"{notes.Count} notes {T(notes, 0)}..{T(notes, notes.Count - 1)}";
+                string m = measures.Count == 0 ? "no measures" : $"{measures.Count} measures {T(measures, 0)}..{T(measures, measures.Count - 1)}";
+                return n + ", " + m;
+            }
+            catch (Exception e) { return e.Message; }
         }
 
         private static RadarGroup<PadIntensityRadar> PadRadar(float rating)

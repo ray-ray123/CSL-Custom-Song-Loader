@@ -12,7 +12,8 @@ namespace StageTourCustomSongs.Audio
     /// </summary>
     internal static unsafe class StemMixer
     {
-        private const uint MODE_OPENONLY = 0x2000, MODE_ACCURATETIME = 0x4000, MODE_CREATESTREAM = 0x80;
+        private const uint MODE_LOOP_OFF = 0x1, MODE_2D = 0x8, MODE_CREATESAMPLE = 0x100, MODE_ACCURATETIME = 0x4000;
+        private const uint TIMEUNIT_PCMBYTES = 0x4;
         private const int FMT_PCM8 = 1, FMT_PCM16 = 2, FMT_PCM24 = 3, FMT_PCM32 = 4, FMT_PCMFLOAT = 5;
         private static readonly object Lock = new();
 
@@ -86,9 +87,13 @@ namespace StageTourCustomSongs.Audio
         }
 
         /// <summary>Decodes a file with FMOD into interleaved stereo float samples.</summary>
+        /// <remarks>
+        /// The game's fmodstudio.dll doesn't export FMOD_Sound_ReadData. FMOD decodes the file into an
+        /// in-memory PCM sample instead, and FMOD_Sound_Lock hands us a pointer to its samples.
+        /// </remarks>
         private static (float[] pcm, int rate) DecodeStereo(IntPtr core, string path)
         {
-            int r = CustomAudio.Native.FMOD_System_CreateSound(core, CustomAudio.Utf8Path(path), MODE_OPENONLY | MODE_ACCURATETIME | MODE_CREATESTREAM, IntPtr.Zero, out var snd);
+            int r = CustomAudio.Native.FMOD_System_CreateSound(core, CustomAudio.Utf8Path(path), MODE_LOOP_OFF | MODE_2D | MODE_CREATESAMPLE | MODE_ACCURATETIME, IntPtr.Zero, out var snd);
             if (r != 0) throw new IOException($"FMOD could not open {Path.GetFileName(path)} (error {r})");
             try
             {
@@ -97,33 +102,35 @@ namespace StageTourCustomSongs.Audio
                 int bytesPerSample = Math.Max(1, bits / 8);
                 if (channels < 1) channels = 1;
 
-                CustomAudio.Native.FMOD_Sound_GetLength(snd, out uint pcmFrames, 0x2 /* TIMEUNIT_PCM */);
-                var output = new float[Math.Max(2, (long)pcmFrames * 2 + 4096)];
-                long o = 0;
-                var buffer = new byte[1 << 16];
-                fixed (byte* bp = buffer)
+                r = CustomAudio.Native.FMOD_Sound_GetLength(snd, out uint byteLength, TIMEUNIT_PCMBYTES);
+                if (r != 0) throw new IOException($"FMOD could not get the length of {Path.GetFileName(path)} (error {r})");
+                r = CustomAudio.Native.FMOD_Sound_Lock(snd, 0, byteLength, out var ptr1, out var ptr2, out uint len1, out uint len2);
+                if (r != 0) throw new IOException($"FMOD could not read {Path.GetFileName(path)} (error {r})");
+                try
                 {
-                    while (true)
+                    long frames = ((long)len1 + len2) / bytesPerSample / channels;
+                    var output = new float[Math.Max(2, frames * 2)];
+                    long o = 0;
+                    foreach (var (ptr, len) in new[] { (ptr1, len1), (ptr2, len2) })
                     {
-                        int res = CustomAudio.Native.FMOD_Sound_ReadData(snd, bp, (uint)buffer.Length, out uint read);
-                        if (read == 0) break;
-                        int samples = (int)read / bytesPerSample;
-                        for (int i = 0; i + channels - 1 < samples; i += channels)
+                        if (ptr == IntPtr.Zero || len == 0) continue;
+                        var bp = (byte*)ptr;
+                        long samples = len / bytesPerSample;
+                        for (long i = 0; i + channels - 1 < samples && o + 2 <= output.Length; i += channels)
                         {
-                            if (o + 2 > output.Length) Array.Resize(ref output, output.Length + (1 << 20));
                             float l = Sample(bp, i, format), rr = channels > 1 ? Sample(bp, i + 1, format) : l;
                             output[o++] = l; output[o++] = rr;
                         }
-                        if (res != 0) break; // FMOD_ERR_FILE_EOF or error
                     }
+                    if (o != output.Length) Array.Resize(ref output, (int)o);
+                    return (output, (int)Math.Round(freq));
                 }
-                if (o != output.Length) Array.Resize(ref output, (int)o);
-                return (output, (int)Math.Round(freq));
+                finally { CustomAudio.Native.FMOD_Sound_Unlock(snd, ptr1, ptr2, len1, len2); }
             }
             finally { CustomAudio.Native.FMOD_Sound_Release(snd); }
         }
 
-        private static float Sample(byte* p, int index, int format)
+        private static float Sample(byte* p, long index, int format)
         {
             switch (format)
             {

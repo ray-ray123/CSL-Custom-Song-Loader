@@ -37,6 +37,7 @@ namespace StageTourCustomSongs.Library
 
             var sw = Stopwatch.StartNew();
             GameSongFactory.MeasureUnits(songs);
+            if (Plugin.DumpOfficialChart.Value) StageTourCustomSongs.Game.VocalDump.DumpAll(songs);
 
             var folders = new List<(string dir, string root)>();
             var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
@@ -68,9 +69,9 @@ namespace StageTourCustomSongs.Library
                         Plugin.L.LogWarning($"Skipping '{dir}': no audio files (song.ogg, guitar.ogg, ...) found.");
                         return;
                     }
-                    if (!song.HasGuitar && !song.HasRhythm && !song.HasDrums)
+                    if (!song.HasGuitar && !song.HasRhythm && !song.HasDrums && !song.HasVocals)
                     {
-                        Plugin.L.LogWarning($"Skipping '{dir}': no guitar, bass, rhythm or drums chart found (vocals-only charts aren't supported yet).");
+                        Plugin.L.LogWarning($"Skipping '{dir}': no guitar, bass, rhythm, drums or vocals chart found.");
                         return;
                     }
                     parsed.Add((song, chart));

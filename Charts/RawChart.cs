@@ -61,6 +61,22 @@ namespace StageTourCustomSongs.Charts
         }
     }
 
+    /// <summary>Rock Band vocal note. Pitch is the MIDI note (36..84).</summary>
+    public struct RawVocalNote
+    {
+        public long Tick, Length;
+        public int Pitch;
+    }
+
+    public sealed class RawVocals
+    {
+        public readonly List<RawVocalNote> Notes = new();
+        public readonly List<(long tick, string text)> Lyrics = new();
+        public readonly List<TickRange> Phrases = new();   // notes 105 / 106
+        public readonly List<TickRange> StarPower = new(); // note 116
+        public bool IsEmpty => Notes.Count == 0;
+    }
+
     public enum RawBeat { Measure, Strong, Weak }
 
     public sealed class RawChart
@@ -76,6 +92,7 @@ namespace StageTourCustomSongs.Charts
         public RawFiveFret Bass;
         public RawFiveFret Rhythm;
         public RawDrums Drums;
+        public RawVocals Vocals;
 
         /// <summary>True for .mid charts (affects default sustain cutoff).</summary>
         public bool IsMidi;

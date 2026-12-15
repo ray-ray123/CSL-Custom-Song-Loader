@@ -63,6 +63,7 @@ namespace StageTourCustomSongs.Charts
         public PDrums Drums;
         public PFiveFret FourPad;
         public PFiveFret FivePad;
+        public PVocals Vocals;     // -> LeadVocals
 
         public double FirstBpm => Tempos.Count > 0 ? 60_000_000.0 / Tempos[0].usPerQuarter : 120;
     }
@@ -111,6 +112,7 @@ namespace StageTourCustomSongs.Charts
             if (raw.Bass != null && !raw.Bass.IsEmpty) { p.Rhythm = FiveFret(raw.Bass, tm, hopoThreshold, sustainCutoff, raw.IsMidi); p.RhythmIsBass = true; }
             else p.Rhythm = FiveFret(raw.Rhythm, tm, hopoThreshold, sustainCutoff, raw.IsMidi);
             p.Drums = Drums(raw.Drums, tm);
+            p.Vocals = VocalProcessor.Process(raw.Vocals, tm);
 
             if (generatePads)
             {
@@ -138,6 +140,7 @@ namespace StageTourCustomSongs.Charts
             }
             Track(p.Guitar); Track(p.Rhythm); Track(p.FourPad); Track(p.FivePad);
             if (p.Drums != null) foreach (var d in p.Drums.Diffs) foreach (var n in d) noteEnd = Math.Max(noteEnd, n.Us);
+            if (p.Vocals != null) foreach (var n in p.Vocals.Notes) noteEnd = Math.Max(noteEnd, n.EndUs);
             p.NoteEndUs = noteEnd;
             long endUs = raw.EndTick is long e ? tm.ToUs(e) : noteEnd + 1_500_000;
             p.EndUs = Math.Max(endUs, noteEnd);
