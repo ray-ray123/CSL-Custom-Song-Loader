@@ -33,7 +33,7 @@ namespace StageTourCustomSongs
             Patch(h, AccessTools.Method(typeof(GameplayManager), nameof(GameplayManager.SpawnPlayers)), postfix: nameof(GameplayStart_Postfix));
         }
 
-        private static void Patch(Harmony h, System.Reflection.MethodInfo target, string prefix = null, string postfix = null)
+        internal static void Patch(Harmony h, System.Reflection.MethodInfo target, string prefix = null, string postfix = null, Type from = null)
         {
             if (target == null)
             {
@@ -42,9 +42,10 @@ namespace StageTourCustomSongs
             }
             try
             {
+                from ??= typeof(Patches);
                 h.Patch(target,
-                    prefix: prefix != null ? new HarmonyMethod(typeof(Patches), prefix) : null,
-                    postfix: postfix != null ? new HarmonyMethod(typeof(Patches), postfix) : null);
+                    prefix: prefix != null ? new HarmonyMethod(from, prefix) : null,
+                    postfix: postfix != null ? new HarmonyMethod(from, postfix) : null);
                 Plugin.Verbose($"Patched {target.DeclaringType?.Name}.{target.Name}");
             }
             catch (Exception e)
@@ -57,9 +58,10 @@ namespace StageTourCustomSongs
 
         private static void LoadManifest_Postfix(
             Il2CppSystem.Collections.Generic.List<SongEntry> songs,
+            Il2CppSystem.Collections.Generic.List<SongEntry> hiddenSongs,
             Il2CppSystem.Collections.Generic.SortedDictionary<string, Il2CppSystem.Collections.Generic.List<string>> genres)
         {
-            try { SongLibrary.InjectInto(songs, genres); }
+            try { SongLibrary.InjectInto(songs, hiddenSongs, genres); }
             catch (Exception e) { Plugin.L.LogError("Custom song injection failed: " + e); }
         }
 
@@ -83,7 +85,7 @@ namespace StageTourCustomSongs
             var song = SongLibrary.Get(id);
             try
             {
-                var processed = ChartProcessor.LoadFromFolder(song.Folder, song.Ini, Plugin.GeneratePadCharts.Value);
+                var processed = song.LoadChart();
                 __result = GameChartBuilder.Build(processed);
                 Plugin.Verbose($"[{song.Title}] chart built");
             }
@@ -112,7 +114,7 @@ namespace StageTourCustomSongs
             if (!SongLibrary.IsCustom(id)) return true;
             try
             {
-                __result = SilentLipSync();
+                __result = LipSync(SongLibrary.Get(id)?.LoadChart().Vocals);
             }
             catch (Exception e)
             {
@@ -124,10 +126,25 @@ namespace StageTourCustomSongs
 
         /// <summary>
         /// LipSyncController.ChartUpdate indexes the viseme list without bounds checks, so an empty list
-        /// throws every frame. Give it a closed-mouth entry far in the past and two far in the future.
+        /// throws every frame. Always give it a closed-mouth entry far in the past and two far in the future,
+        /// with the mouth opening on each sung note in between.
         /// </summary>
-        private static unsafe LipSyncData SilentLipSync()
+        private static unsafe LipSyncData LipSync(PVocals vocals)
         {
+            var keys = new List<(long us, RebirthCommon.Info.Viseme shape)> { (-1_000_000_000_000L, RebirthCommon.Info.Viseme.Mbp) };
+            if (vocals != null)
+            {
+                foreach (var n in vocals.Notes)
+                {
+                    if (n.Pitch == VocalsProcessor.Clap) continue;
+                    var shape = n.Lyric == "+" && keys.Count > 2 ? keys[^2].shape : MouthShape(n.Lyric);
+                    keys.Add((n.StartUs, shape));
+                    keys.Add((n.EndUs, RebirthCommon.Info.Viseme.Mbp));
+                }
+            }
+            keys.Add((1_000_000_000_000_000L, RebirthCommon.Info.Viseme.Mbp));
+            keys.Add((1_000_000_000_000_001L, RebirthCommon.Info.Viseme.Mbp));
+
             IntPtr vClass = Il2CppUtil.ClassOf<LipSyncViseme>();
             IntPtr nClass = Il2CppUtil.ClassOf<Il2CppSystem.Nullable<RebirthCommon.Info.Viseme>>();
             int posOff = Il2CppUtil.FieldOffset(vClass, "<Position>k__BackingField");
@@ -136,13 +153,13 @@ namespace StageTourCustomSongs
             int valOff = Il2CppUtil.FieldOffset(nClass, "value");
 
             var boxes = new List<Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase>();
-            foreach (long us in new[] { -1_000_000_000_000L, 1_000_000_000_000_000L, 1_000_000_000_000_001L })
+            foreach (var (us, shape) in keys)
             {
                 IntPtr box = Il2CppInterop.Runtime.IL2CPP.il2cpp_object_new(vClass);
                 byte* d = (byte*)Il2CppInterop.Runtime.IL2CPP.il2cpp_object_unbox(box);
                 *(long*)(d + posOff) = us;
                 *(bool*)(d + visOff + hasOff) = true;
-                *(int*)(d + visOff + valOff) = (int)RebirthCommon.Info.Viseme.Mbp;
+                *(int*)(d + visOff + valOff) = (int)shape;
                 boxes.Add(new LipSyncViseme(box));
             }
             IntPtr arr = Il2CppUtil.ValueArray(vClass, boxes);
@@ -158,6 +175,22 @@ namespace StageTourCustomSongs
             var data = new LipSyncData();
             data._Visemes_k__BackingField = list;
             return data;
+        }
+
+        private static RebirthCommon.Info.Viseme MouthShape(string lyric)
+        {
+            foreach (char c in lyric.ToLowerInvariant())
+            {
+                switch (c)
+                {
+                    case 'a': return RebirthCommon.Info.Viseme.Ahh;
+                    case 'e': return RebirthCommon.Info.Viseme.Eh;
+                    case 'i': case 'y': return RebirthCommon.Info.Viseme.Iee;
+                    case 'o': return RebirthCommon.Info.Viseme.Ohh;
+                    case 'u': return RebirthCommon.Info.Viseme.Uuu;
+                }
+            }
+            return RebirthCommon.Info.Viseme.Aaa;
         }
 
         // ------------------------------------------------------------------ audio

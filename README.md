@@ -2,7 +2,7 @@
 
 A [BepInEx](https://github.com/BepInEx/BepInEx) plugin that loads **Clone Hero / YARG song folders** into **STAGE TOUR**. Custom songs appear in the music library next to the official setlist, with album art, difficulty ratings and multi-stem audio.
 
-> **Beta (v0.1.0).** It works, but expect rough edges. Please [open an issue](../../issues) with your log files if something breaks (see [Reporting bugs](#reporting-bugs)).
+> **Beta, version 3** (shown as 0.2.0 in the log). It works, but expect rough edges. Please [open an issue](../../issues) with your log files if something breaks (see [Reporting bugs](#reporting-bugs)).
 >
 > Made with the help of AI (Claude). See [AI disclosure](#ai-disclosure).
 
@@ -12,9 +12,12 @@ A [BepInEx](https://github.com/BepInEx/BepInEx) plugin that loads **Clone Hero /
 
 - Loads standard song folders: `song.ini` plus `notes.mid` or `notes.chart` plus audio stems
 - Loads from the game folder **and** any other folders, such as your existing Clone Hero library, without copying anything
-- Audio in `.ogg`, `.mp3`, `.wav` and `.flac`, played through the game's own FMOD mixer, one stem per instrument
+- `.sng` song files, without extracting them
+- Audio in `.ogg`, `.opus`, `.mp3`, `.wav` and `.flac`, played through the game's own FMOD mixer, one stem per instrument
 - Split stems (`drums_1.ogg` … `drums_4.ogg`, `vocals_1.ogg` …) are mixed automatically and cached
-- Lead guitar, rhythm guitar (from the bass part), 4-lane drums and pro drums
+- Lead guitar, rhythm guitar (from the bass part), 4-lane drums, pro drums and lead vocals
+- **Settings > Songs** in the game: scan for new songs, and add or remove song folders
+- Hold yellow and strum in the song list to jump from letter to letter
 - 4-lane and 5-lane pad charts generated from the guitar part
 - HOPOs (natural and forced), taps, open notes, sustains, star power, solos, drum fills, 2x kick, accents and ghosts, flams, rolls, practice sections, and tempo and time-signature changes
 - Album art and the game's own intensity ratings
@@ -35,25 +38,27 @@ A [BepInEx](https://github.com/BepInEx/BepInEx) plugin that loads **Clone Hero /
    STAGE TOUR\BepInEx\plugins\StageTourCustomSongs\StageTourCustomSongs.dll
    ```
 4. **Start the game once.** A `CustomSongs` folder is created next to `StageTour.exe`.
-5. **Add songs** (see below) and restart the game.
+5. **Add songs** (see below), then use **Settings > Songs > Scan for songs** or restart the game.
 
 ## Adding songs
 
-One folder per song; sub-folders are fine:
+One folder per song, or a single `.sng` file; sub-folders are fine:
 
 ```
 STAGE TOUR\CustomSongs\
 └── Artist - Song\
     ├── song.ini
     ├── notes.mid            (or notes.chart)
-    ├── song.ogg             backing track
+    ├── song.ogg             backing track (.ogg, .opus, .mp3, .wav or .flac)
     ├── guitar.ogg  bass.ogg  rhythm.ogg  drums.ogg  vocals.ogg  keys.ogg  crowd.ogg   (all optional)
     └── album.png            (optional, also album.jpg / cover.png)
 ```
 
 ### Using an existing library
 
-Edit `BepInEx\config\community.stagetour.customsongs.cfg`:
+In the game, open **Settings > Songs > Add a folder** and choose your library. It is saved for next time.
+
+Or edit `BepInEx\config\community.stagetour.customsongs.cfg`:
 
 ```ini
 [General]
@@ -70,7 +75,7 @@ Separate folders with `;`. Full paths anywhere on your PC work.
 | Rhythm guitar | `PART BASS` / `[ExpertDoubleBass]` (falls back to `PART RHYTHM`) |
 | Drums / Pro drums | `PART DRUMS` / `[ExpertDrums]`: 4-lane and pro drums, with 5-lane charts folded to 4 lanes |
 | 4-lane / 5-lane pad | Generated from the guitar part (or bass) |
-| Vocals | Not supported yet (the vocal audio still plays) |
+| Vocals | `PART VOCALS` (`notes.mid` only). Harmonies are not supported |
 
 Supported `song.ini` options: `delay`, `hopo_frequency`, `eighthnote_hopo`, `sustain_cutoff_threshold`, `multiplier_note`, `pro_drums`, `five_lane_drums`, `preview_start_time`, `song_length`.
 
@@ -82,6 +87,8 @@ All settings are in `BepInEx\config\community.stagetour.customsongs.cfg` (create
 |---|---|---|
 | `General.SongsFolder` | `CustomSongs` | Main songs folder. Relative paths start at the game folder; full paths work too |
 | `General.ExtraSongFolders` | *(empty)* | More folders to load, separated by `;` |
+| `Audio.CacheLimitGB` | `10` | Opus, `.sng` and split-stem songs are unpacked into `BepInEx\cache` the first time they play. The ones you haven't played for longest are removed above this size |
+| `Controls.HoldYellowToJumpLetters` | `true` | Hold yellow and strum in the song list to jump between letters |
 | `Safety.BlockOnlineUpload` | `true` | Never start the online performance upload for custom songs. Leave this on |
 | `Safety.DisableStatSaving` | `true` | Don't record custom songs in profile stats |
 | `Charts.GeneratePadCharts` | `true` | Create pad charts from the guitar part |
@@ -97,9 +104,8 @@ All settings are in `BepInEx\config\community.stagetour.customsongs.cfg` (create
 
 ## Not supported yet
 
-- Vocal and harmony charts
-- `.sng` packages (use extracted folders)
-- `.opus` audio (convert to `.ogg`; songs with only `.opus` audio are skipped and listed in the log)
+- Vocal harmonies
+- Vocals in `.chart` files
 - Video backgrounds
 
 ## Known limitations
@@ -107,7 +113,8 @@ All settings are in `BepInEx\config\community.stagetour.customsongs.cfg` (create
 - The game only understands its own genre list, so each custom song is filed under the closest official genre.
 - Songs without a year show `0` and are grouped under "0s" when sorting by year.
 - Large libraries load more slowly while ratings are calculated (see `ComputeDifficultyRatings`).
-- Songs with split stems take a moment to start the first time they're played, while the stems are mixed.
+- Songs with split stems, `.opus` audio or `.sng` files take a moment to start the first time they're played, while they are unpacked.
+- `.opus` uses the decoder built into Windows, so it may not work on Linux (Proton).
 - Game updates can break the mod until it's updated.
 
 ## Reporting bugs
@@ -132,7 +139,7 @@ Requirements: the .NET SDK (6.0 or newer), plus STAGE TOUR with BepInEx 6 IL2CPP
 
 ```powershell
 git clone <this repo>
-cd StageTourCustomSongs
+cd CSL-Custom-Song-Loader
 dotnet build -c Release
 ```
 
@@ -152,7 +159,9 @@ The project references BepInEx and the generated interop assemblies directly fro
 | `Charts/` | `song.ini`, `.mid` and `.chart` parsers, plus conversion to the processed chart model (game-independent) |
 | `Library/` | Song folder scanning and the custom song registry |
 | `Game/` | Builds the game's `SongEntry` and `Chart` objects, plus IL2CPP helpers |
-| `Audio/` | FMOD programmer-sound playback and stem mixing |
+| `Audio/` | FMOD programmer-sound playback, stem mixing and Opus decoding |
+| `SongsPage.cs` | The Songs tab in the game's settings |
+| `LetterJump.cs` | Hold yellow to jump between letters |
 | `Patches.cs` | Harmony patches on the game's song list, chart, audio and gameplay code |
 | `NativeHooks.cs` | Native detour that skips the online performance upload |
 

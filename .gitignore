@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Never commit game files, BepInEx or generated interop assemblies
+BepInEx/
+interop/
+*.log
+
+# Nexus page drafts (not part of the source)
+NEXUS_*.txt
