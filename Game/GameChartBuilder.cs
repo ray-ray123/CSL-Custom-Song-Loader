@@ -41,6 +41,8 @@ namespace StageTourCustomSongs.Game
             if (p.FourPad != null) WritePads(pad4, p.FourPad);
             if (p.FivePad != null) WritePads(pad5, p.FivePad);
 
+            if (p.Vocals != null) WriteVocals(chart.LeadVocals, p.Vocals);
+
             chart._endTime = Il2CppUtil.Us(p.EndUs);
             chart._noteEndTime = Il2CppUtil.Us(p.NoteEndUs);
             return chart;
@@ -101,6 +103,17 @@ namespace StageTourCustomSongs.Game
             try
             {
                 var list = chart.Sections ?? (chart._Sections_k__BackingField = new ManagedList<Il2CppSystem.ValueTuple<Microseconds, NonNullString>>());
+                AppendTexts(list, p.Sections);
+            }
+            catch (Exception e)
+            {
+                Plugin.L.LogWarning("Could not add practice sections: " + e.Message);
+            }
+        }
+
+        private static void AppendTexts(ManagedList<Il2CppSystem.ValueTuple<Microseconds, NonNullString>> list, List<(long us, string name)> texts)
+        {
+            if (texts.Count == 0) return;
                 IntPtr tupleClass = Il2CppUtil.ClassOf<Il2CppSystem.ValueTuple<Microseconds, NonNullString>>();
                 IntPtr nnsClass = Il2CppUtil.ClassOf<NonNullString>();
                 int o1 = Il2CppUtil.FieldOffset(tupleClass, "Item1");
@@ -108,7 +121,7 @@ namespace StageTourCustomSongs.Game
                 int strOff = Il2CppUtil.FieldOffset(nnsClass, "_value");
 
                 var boxes = new List<Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase>();
-                foreach (var (us, name) in p.Sections)
+                foreach (var (us, name) in texts)
                 {
                     IntPtr box = IL2CPP.il2cpp_object_new(tupleClass);
                     byte* data = (byte*)IL2CPP.il2cpp_object_unbox(box);
@@ -120,11 +133,48 @@ namespace StageTourCustomSongs.Game
                 IntPtr arr = Il2CppUtil.ValueArray(tupleClass, boxes);
                 var wrapped = new Il2CppReferenceArray<Il2CppSystem.ValueTuple<Microseconds, NonNullString>>(arr);
                 list.AddRange(wrapped, 0, boxes.Count);
-            }
-            catch (Exception e)
+        }
+
+        // ------------------------------------------------------------------ vocals
+
+        /// <summary>
+        /// The game stores singing as a line of points: an "on" point starts a note that runs to the next point,
+        /// an "off" point is silence. A slide keeps the line on between two notes. Exactly one lyric per note.
+        /// </summary>
+        private static void WriteVocals(VocalsTrack track, PVocals v)
+        {
+            const byte On = 0x80;
+            var part = track[0];
+            var points = new List<(long us, byte raw)>();
+            var lyrics = new List<(long us, string name)>();
+            foreach (var phrase in v.Phrases)
             {
-                Plugin.L.LogWarning("Could not add practice sections: " + e.Message);
+                for (int i = 0; i < phrase.Notes.Count; i++)
+                {
+                    var n = phrase.Notes[i];
+                    bool slideNext = i + 1 < phrase.Notes.Count && phrase.Notes[i + 1].Slide;
+                    points.Add((n.StartUs, (byte)(On | n.Pitch)));
+                    points.Add((n.EndUs, (byte)((slideNext ? On : 0) | n.Pitch)));
+                    lyrics.Add((n.StartUs, n.Lyric));
+                }
             }
+
+            var spline = new VocalSplinePoint[points.Count];
+            for (int i = 0; i < spline.Length; i++)
+                spline[i] = new VocalSplinePoint { Time = Il2CppUtil.Us(points[i].us), RawValue = points[i].raw };
+            fixed (VocalSplinePoint* ptr = spline)
+                Il2CppUtil.AppendRaw(part.NoteSpline, (byte*)ptr, sizeof(VocalSplinePoint), spline.Length);
+
+            var phrases = v.Phrases.Select(p => new VocalPhrase
+            {
+                StartTime = Il2CppUtil.Us(p.StartUs), EndTime = Il2CppUtil.Us(p.EndUs), PhraseType = (VocalPhraseType)(int)p.Type,
+            }).ToArray();
+            fixed (VocalPhrase* ptr = phrases)
+                Il2CppUtil.AppendRaw(track.VocalPhrases_1, (byte*)ptr, sizeof(VocalPhrase), phrases.Length);
+
+            AppendTexts(part.Lyrics, lyrics);
+            Il2CppUtil.AppendPairs(track.PowerPhrases, Ranges(v.Powers));
+            Il2CppUtil.AppendPairs(track.PowerWindows, Ranges(v.PowerWindows));
         }
 
         // ------------------------------------------------------------------ guitar / bass

@@ -10,6 +10,7 @@ using RebirthCommon.Parsing;
 using RebirthCommon.Parsing.Drums;
 using RebirthCommon.Parsing.GamePad;
 using RebirthCommon.Parsing.Guitar;
+using RebirthCommon.Parsing.Vocals;
 using RebirthCommon.Song;
 using StageTourCustomSongs.Charts;
 using StageTourCustomSongs.Library;
@@ -75,6 +76,16 @@ namespace StageTourCustomSongs.Game
                         for (int k = 0; k < g.Length; k++) g[k] = info.Genre[k] ?? "";
                         OfficialGenres.Add(g);
                     }
+                    try
+                    {
+                        var vr = e.Difficulties.Vocals;
+                        if (vr != null && vr.HasValue)
+                        {
+                            float rating = vr.Value.Rating;
+                            _vocalsMin = Math.Min(_vocalsMin, rating); _vocalsMax = Math.Max(_vocalsMax, rating);
+                        }
+                    }
+                    catch (Exception ex) { Plugin.Verbose("Vocals rating: " + ex.Message); }
                     Track("Artist", info.Artist);
                     Track("Genre", info.Genre);
                     Track("SubGenre", info.SubGenre);
@@ -118,6 +129,7 @@ namespace StageTourCustomSongs.Game
             Plugin.L.LogInfo($"Official song fields ({counted} songs, minimum lengths): " +
                              string.Join(", ", MinLen.Select(kv => $"{kv.Key}={kv.Value}")) +
                              $", cover set {withCover}/{counted}, vocal gender set {withGender}/{counted}");
+            if (_vocalsMin <= _vocalsMax) Plugin.L.LogInfo($"Official vocals ratings: {_vocalsMin:0.0} to {_vocalsMax:0.0}");
             Plugin.L.LogInfo("Official genres: " + GenreSummary());
             Plugin.L.LogInfo("Fields that are null on some official songs: " + string.Join(", ", NullSeen));
         }
@@ -260,6 +272,8 @@ namespace StageTourCustomSongs.Game
             var di = DifficultyInfo.DEFAULT;
             if (p == null) return di;
 
+            if (p.Vocals != null) di.Vocals = Il2CppUtil.Nullable(VocalsRadar(p.Vocals));
+
             Chart chart = null;
             try
             {
@@ -270,9 +284,18 @@ namespace StageTourCustomSongs.Game
                 if (p.Rhythm != null) { di.RhythmGuitar = GuitarRadar(chart.FiveFretRhythm, ratings); }
                 if (p.Drums != null)
                 {
-                    var g = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, ratings);
-                    di.Drums = g;
-                    if (!p.Drums.Legacy) di.ProDrums = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, null);
+                    try
+                    {
+                        di.Drums = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, ratings);
+                        if (!p.Drums.Legacy) di.ProDrums = DrumRadar(chart.FourLaneDrums, chart.BeatMap.Measure, null);
+                    }
+                    catch (Exception e)
+                    {
+                        // The game's own drum maths fails on some charts; the drum part still has to show as playable.
+                        Plugin.Verbose($"[{s.Title}] drum rating failed: {e.Message}");
+                        di.Drums = FlatDrumRadar(ratings.Count > 0 ? ratings.Average() : 3);
+                        if (!p.Drums.Legacy) di.ProDrums = FlatDrumRadar(ratings.Count > 0 ? ratings.Average() : 3);
+                    }
                 }
                 if (p.FourPad != null)
                 {
@@ -280,6 +303,7 @@ namespace StageTourCustomSongs.Game
                     di.FourLanePad = PadRadar(r);
                     di.FiveLanePad = PadRadar(r);
                 }
+                if (ratings.Count == 0 && p.Vocals != null) ratings.Add(VocalsRadar(p.Vocals).Rating);
                 if (ratings.Count > 0) di.Band = ratings.Average();
             }
             catch (Exception e)
@@ -291,6 +315,22 @@ namespace StageTourCustomSongs.Game
                 try { chart?.Dispose(); } catch { }
             }
             return di;
+        }
+
+        private static float _vocalsMin = float.MaxValue, _vocalsMax = float.MinValue;
+
+        /// <summary>The game ships no vocals rating maths, so notes per second is mapped onto the official songs' rating range.</summary>
+        private static VocalsIntensityRadar VocalsRadar(PVocals v)
+        {
+            float lo = _vocalsMin, hi = _vocalsMax;
+            if (lo > hi) { lo = 1; hi = 6; }
+            var notes = v.Notes.Where(n => n.Pitch != VocalsProcessor.Clap).ToList();
+            double singing = v.Phrases.Where(p => p.Type != PVocalPhraseType.Percussion).Sum(p => p.EndUs - p.StartUs) / 1e6;
+            double density = notes.Count / Math.Max(1, singing);
+            var pitched = notes.Where(n => n.Pitch >= 36).ToList();
+            double range = pitched.Count > 0 ? pitched.Max(n => n.Pitch) - pitched.Min(n => n.Pitch) : 0;
+            double score = Math.Clamp((density - 1) / 4, 0, 1) * 0.6 + Math.Clamp(range / 28, 0, 1) * 0.4;
+            return new VocalsIntensityRadar { Rating = (float)(lo + (hi - lo) * score) };
         }
 
         private static RadarGroup<GuitarIntensityRadar> GuitarRadar(FiveFretTrack track, List<float> ratings)
@@ -316,6 +356,14 @@ namespace StageTourCustomSongs.Game
             ratings?.Add(e.Rating);
             return g;
         }
+
+        private static RadarGroup<DrumsIntensityRadar> FlatDrumRadar(float rating) => new()
+        {
+            Expert = Il2CppUtil.Nullable(new DrumsIntensityRadar { Rating = rating }),
+            Hard = Il2CppUtil.Nullable(new DrumsIntensityRadar { Rating = rating * 0.75f }),
+            Medium = Il2CppUtil.Nullable(new DrumsIntensityRadar { Rating = rating * 0.5f }),
+            Easy = Il2CppUtil.Nullable(new DrumsIntensityRadar { Rating = rating * 0.25f }),
+        };
 
         private static RadarGroup<PadIntensityRadar> PadRadar(float rating)
         {
@@ -345,9 +393,8 @@ namespace StageTourCustomSongs.Game
 
         private struct SpanWrapper { public IntPtr Begin; public int Length; }
 
-        public static unsafe Texture2D LoadAlbumArt(string path)
+        public static unsafe Texture2D LoadAlbumArt(byte[] bytes)
         {
-            var bytes = File.ReadAllBytes(path);
             _loadImage ??= IL2CPP.ResolveICall<LoadImageInjected>("UnityEngine.ImageConversion::LoadImage_Injected");
             var tex = new Texture2D(2, 2);
             bool ok;
