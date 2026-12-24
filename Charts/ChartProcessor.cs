@@ -61,6 +61,7 @@ namespace StageTourCustomSongs.Charts
         public PFiveFret Rhythm;   // -> FiveFretRhythm (from PART BASS, or PART RHYTHM)
         public bool RhythmIsBass;
         public PDrums Drums;
+        public PVocals Vocals;
         public PFiveFret FourPad;
         public PFiveFret FivePad;
 
@@ -69,23 +70,22 @@ namespace StageTourCustomSongs.Charts
 
     public static class ChartProcessor
     {
-        public static ProcessedChart LoadFromFolder(string folder, SongIni ini, bool generatePads)
+        /// <summary>Parses the bytes of a notes.mid or notes.chart file.</summary>
+        public static ProcessedChart Load(byte[] data, bool isMidi, SongIni ini, bool generatePads)
         {
-            var mid = Path.Combine(folder, "notes.mid");
-            var chartPath = Path.Combine(folder, "notes.chart");
             RawChart raw;
             double offsetSeconds = 0;
-            if (File.Exists(mid))
+            if (isMidi)
             {
-                raw = MidiChartParser.Parse(File.ReadAllBytes(mid), ini);
+                raw = MidiChartParser.Parse(data, ini);
             }
-            else if (File.Exists(chartPath))
+            else
             {
-                var r = DotChartParser.Parse(File.ReadAllText(chartPath, Encoding.UTF8), ini);
+                using var reader = new StreamReader(new MemoryStream(data), Encoding.UTF8, true);
+                var r = DotChartParser.Parse(reader.ReadToEnd(), ini);
                 raw = r.Chart;
                 offsetSeconds = r.OffsetSeconds;
             }
-            else throw new FileNotFoundException("No notes.mid or notes.chart in " + folder);
 
             long delayUs = ini.Long("delay", 0) * 1000 + (long)(offsetSeconds * 1_000_000);
             return Process(raw, ini, delayUs, generatePads);
@@ -111,6 +111,7 @@ namespace StageTourCustomSongs.Charts
             if (raw.Bass != null && !raw.Bass.IsEmpty) { p.Rhythm = FiveFret(raw.Bass, tm, hopoThreshold, sustainCutoff, raw.IsMidi); p.RhythmIsBass = true; }
             else p.Rhythm = FiveFret(raw.Rhythm, tm, hopoThreshold, sustainCutoff, raw.IsMidi);
             p.Drums = Drums(raw.Drums, tm);
+            p.Vocals = VocalsProcessor.Process(raw.Vocals, tm, res);
 
             if (generatePads)
             {
@@ -138,6 +139,7 @@ namespace StageTourCustomSongs.Charts
             }
             Track(p.Guitar); Track(p.Rhythm); Track(p.FourPad); Track(p.FivePad);
             if (p.Drums != null) foreach (var d in p.Drums.Diffs) foreach (var n in d) noteEnd = Math.Max(noteEnd, n.Us);
+            if (p.Vocals != null) noteEnd = Math.Max(noteEnd, p.Vocals.Phrases[^1].EndUs);
             p.NoteEndUs = noteEnd;
             long endUs = raw.EndTick is long e ? tm.ToUs(e) : noteEnd + 1_500_000;
             p.EndUs = Math.Max(endUs, noteEnd);

@@ -43,6 +43,9 @@ namespace StageTourCustomSongs.Charts
                     case "PART DRUMS":
                         chart.Drums ??= ParseDrums(t, ini);
                         break;
+                    case "PART VOCALS":
+                        chart.Vocals ??= ParseVocals(t);
+                        break;
                     case "EVENTS":
                         ParseEvents(t, chart);
                         break;
@@ -355,6 +358,24 @@ namespace StageTourCustomSongs.Charts
                     fills[r.Start] = Math.Max(fills.TryGetValue(r.Start, out var e) ? e : 0, r.End);
             foreach (var kv in fills) part.Fills.Add(new TickRange(kv.Key, kv.Value));
             return part;
+        }
+
+        // ------------------------------------------------------------------ vocals
+
+        private static RawVocals ParseVocals(MidiTrack t)
+        {
+            var v = new RawVocals();
+            foreach (var n in t.Notes)
+            {
+                if (n.Note >= 36 && n.Note <= 84) v.Notes.Add(new RawVocalNote { Start = n.Start, End = n.End, Pitch = n.Note });
+                else if (n.Note == 96) v.Percussion.Add(n.Start);
+            }
+            v.Phrases.AddRange(Ranges(t, 105));
+            v.Phrases.AddRange(Ranges(t, 106));
+            v.StarPower.AddRange(Ranges(t, 116));
+            foreach (var (tick, text) in t.Texts)
+                if (text.Length > 0 && !text.TrimStart().StartsWith("[")) v.Lyrics.Add((tick, text));
+            return v;
         }
 
         // ------------------------------------------------------------------ events

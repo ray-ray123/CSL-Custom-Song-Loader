@@ -61,6 +61,17 @@ namespace StageTourCustomSongs.Charts
         }
     }
 
+    public struct RawVocalNote { public long Start, End; public int Pitch; }
+
+    public sealed class RawVocals
+    {
+        public readonly List<RawVocalNote> Notes = new();
+        public readonly List<(long tick, string text)> Lyrics = new();
+        public readonly List<TickRange> Phrases = new();
+        public readonly List<TickRange> StarPower = new();
+        public readonly List<long> Percussion = new();
+    }
+
     public enum RawBeat { Measure, Strong, Weak }
 
     public sealed class RawChart
@@ -76,6 +87,7 @@ namespace StageTourCustomSongs.Charts
         public RawFiveFret Bass;
         public RawFiveFret Rhythm;
         public RawDrums Drums;
+        public RawVocals Vocals;
 
         /// <summary>True for .mid charts (affects default sustain cutoff).</summary>
         public bool IsMidi;

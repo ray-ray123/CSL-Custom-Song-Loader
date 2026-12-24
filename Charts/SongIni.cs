@@ -14,8 +14,17 @@ namespace StageTourCustomSongs.Charts
         public static SongIni Load(string path)
         {
             var ini = new SongIni();
-            if (!File.Exists(path)) return ini;
-            foreach (var raw in File.ReadAllLines(path))
+            return File.Exists(path) ? Parse(File.ReadAllBytes(path)) : ini;
+        }
+
+        public void Set(string key, string value) => _values[key] = value;
+
+        public static SongIni Parse(byte[] data)
+        {
+            var ini = new SongIni();
+            using var reader = new StreamReader(new MemoryStream(data), System.Text.Encoding.UTF8, true);
+            string raw;
+            while ((raw = reader.ReadLine()) != null)
             {
                 var line = raw.Trim();
                 if (line.Length == 0 || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
