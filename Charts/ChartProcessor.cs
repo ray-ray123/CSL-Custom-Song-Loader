@@ -146,14 +146,11 @@ namespace StageTourCustomSongs.Charts
 
             // Beat lines
             long lastTick = Math.Max(tm.ToTick(p.EndUs), raw.EndTick ?? 0);
-            if (raw.Beats.Count > 0)
-            {
-                foreach (var (tick, type) in raw.Beats) p.Beats.Add((tm.ToUs(tick), type));
-            }
-            else
-            {
-                GenerateBeats(raw, tm, lastTick, p.Beats);
-            }
+            var beats = new List<(long tick, RawBeat type)>();
+            if (raw.Beats.Count > 0) beats.AddRange(raw.Beats.OrderBy(b => b.tick));
+            else GenerateBeats(raw, lastTick, beats);
+            ExtendPastLastNote(beats, tm, raw.Resolution, noteEnd);
+            foreach (var (tick, type) in beats) p.Beats.Add((tm.ToUs(tick), type));
             return p;
         }
 
@@ -302,7 +299,35 @@ namespace StageTourCustomSongs.Charts
 
         // ------------------------------------------------------------------ beats
 
-        private static void GenerateBeats(RawChart raw, TempoMap tm, long lastTick, List<(long, RawBeat)> beats)
+        /// <summary>
+        /// The game's drum rating throws when a note falls after the last measure line, and many charts
+        /// stop their beat lines a little early. Carries on the last measure's pattern until a measure
+        /// line lies past the last note. Found and first fixed by MarcDufresne.
+        /// </summary>
+        private static void ExtendPastLastNote(List<(long tick, RawBeat type)> beats, TempoMap tm, long res, long noteEndUs)
+        {
+            int last = beats.FindLastIndex(b => b.type == RawBeat.Measure);
+            if (last >= 0 && tm.ToUs(beats[last].tick) > noteEndUs) return;
+
+            int before = last > 0 ? beats.FindLastIndex(last - 1, b => b.type == RawBeat.Measure) : -1;
+            int perMeasure = before >= 0 ? last - before : 4;
+            long step = beats.Count >= 2 ? beats[^1].tick - beats[^2].tick : res;
+            if (step < res / 4) step = Math.Max(1, res); // doubled or stray lines
+
+            long tick = beats.Count > 0 ? beats[^1].tick : -step;
+            int inMeasure = last >= 0 ? beats.Count - 1 - last : perMeasure - 1;
+            while (true)
+            {
+                tick += step;
+                bool measure = ++inMeasure >= perMeasure;
+                beats.Add((tick, measure ? RawBeat.Measure : RawBeat.Strong));
+                if (!measure) continue;
+                inMeasure = 0;
+                if (tm.ToUs(tick) > noteEndUs) return;
+            }
+        }
+
+        private static void GenerateBeats(RawChart raw, long lastTick, List<(long, RawBeat)> beats)
         {
             var sigs = raw.TimeSigs;
             long res = raw.Resolution;
@@ -315,7 +340,7 @@ namespace StageTourCustomSongs.Charts
                 long beatTicks = Math.Max(1, res * 4 / den);
                 int beatIndex = 0;
                 for (long t = start; t < stop; t += beatTicks, beatIndex++)
-                    beats.Add((tm.ToUs(t), beatIndex % num == 0 ? RawBeat.Measure : RawBeat.Strong));
+                    beats.Add((t, beatIndex % num == 0 ? RawBeat.Measure : RawBeat.Strong));
             }
         }
 
