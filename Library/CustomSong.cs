@@ -15,9 +15,13 @@ namespace StageTourCustomSongs.Library
     public sealed class CustomSong
     {
         public string Id;
-        public string Folder;
+        /// <summary>Song folder or .sng file.</summary>
+        public string Folder => Files.Source;
+        public SongFiles Files;
         public SongIni Ini;
         public string ChartFile;
+        /// <summary>Changes when the song's files change; lets a rescan skip songs that are already loaded.</summary>
+        public string Signature;
 
         public string Title, Artist, Album, Genre, Charter, LoadingPhrase;
         public int Year, AlbumTrack;
@@ -25,25 +29,59 @@ namespace StageTourCustomSongs.Library
         public double Bpm;
         public byte[] ChartHash, AudioHash;
         public long ChartFileSize;
-        public string AlbumArtPath;
+        public string AlbumArtFile;
 
-        /// <summary>Stem -> one or more audio files (several files get mixed down on first play).</summary>
+        /// <summary>Stem -> one or more audio file names (several files get mixed down on first play).</summary>
         public readonly Dictionary<Stem, List<string>> Audio = new();
 
-        public bool HasGuitar, HasRhythm, RhythmIsBass, HasDrums, ProDrums, HasPads;
+        public bool HasGuitar, HasRhythm, RhythmIsBass, HasDrums, ProDrums, HasPads, HasVocals;
+        public bool HasInstrument => HasGuitar || HasRhythm || HasDrums || HasVocals;
 
         private static readonly string[] AudioExt = { ".ogg", ".mp3", ".wav", ".flac", ".opus" };
 
         public static bool IsSongFolder(string dir) =>
             File.Exists(Path.Combine(dir, "notes.mid")) || File.Exists(Path.Combine(dir, "notes.chart"));
 
-        public static CustomSong FromFolder(string dir, string libraryRoot)
-        {
-            var s = new CustomSong { Folder = dir };
-            s.Ini = SongIni.Load(Path.Combine(dir, "song.ini"));
-            s.ChartFile = File.Exists(Path.Combine(dir, "notes.mid")) ? Path.Combine(dir, "notes.mid") : Path.Combine(dir, "notes.chart");
+        public static bool IsSng(string path) => path.EndsWith(".sng", StringComparison.OrdinalIgnoreCase);
 
-            var folderName = Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        public static string SignatureOf(string source)
+        {
+            if (IsSng(source)) return Stamp(source);
+            var sb = new StringBuilder(Directory.GetLastWriteTimeUtc(source).Ticks.ToString());
+            foreach (var n in new[] { "song.ini", "notes.mid", "notes.chart" }) sb.Append('|').Append(Stamp(Path.Combine(source, n)));
+            return sb.ToString();
+        }
+
+        private static string Stamp(string file)
+        {
+            var i = new FileInfo(file);
+            return i.Exists ? i.Length + ":" + i.LastWriteTimeUtc.Ticks : "-";
+        }
+
+        public ProcessedChart LoadChart() =>
+            ChartProcessor.Load(Files.Read(ChartFile), ChartFile.EndsWith(".mid", StringComparison.OrdinalIgnoreCase), Ini, Plugin.GeneratePadCharts.Value);
+
+        /// <summary>Loads a song folder or .sng file.</summary>
+        public static CustomSong Load(string source, string libraryRoot)
+        {
+            var s = new CustomSong { Signature = SignatureOf(source) };
+            if (IsSng(source))
+            {
+                var sng = new SngFiles(source);
+                s.Files = sng;
+                s.Ini = new SongIni();
+                foreach (var (key, value) in sng.Metadata) s.Ini.Set(key.Trim(), value);
+            }
+            else
+            {
+                s.Files = new FolderFiles(source);
+                var ini = s.Files.Find("song.ini");
+                s.Ini = ini != null ? SongIni.Parse(s.Files.Read(ini)) : new SongIni();
+            }
+            s.ChartFile = s.Files.Find("notes.mid") ?? s.Files.Find("notes.chart") ?? throw new FileNotFoundException("no notes.mid or notes.chart inside");
+
+            var trimmed = source.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var folderName = IsSng(source) ? Path.GetFileNameWithoutExtension(trimmed) : Path.GetFileName(trimmed);
             s.Title = s.Ini.Str("name", "");
             if (string.IsNullOrWhiteSpace(s.Title)) s.Title = folderName;
             s.Artist = s.Ini.Str("artist", "");
@@ -57,15 +95,15 @@ namespace StageTourCustomSongs.Library
             s.AlbumTrack = s.Ini.Int("album_track", s.Ini.Int("track", 0));
             s.PreviewStartMs = Math.Max(0, s.Ini.Long("preview_start_time", -1));
 
-            var chartBytes = File.ReadAllBytes(s.ChartFile);
+            var chartBytes = s.Files.Read(s.ChartFile);
             s.ChartFileSize = chartBytes.Length;
             s.ChartHash = SHA256.HashData(chartBytes);
 
             // Stable id: based on the folder path relative to the library root, so scores/favourites survive restarts.
-            var rel = Path.GetRelativePath(libraryRoot, dir).Replace('\\', '/').ToLowerInvariant();
+            var rel = Path.GetRelativePath(libraryRoot, source).Replace('\\', '/').ToLowerInvariant();
             s.Id = "custom_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(rel))).Substring(0, 16).ToLowerInvariant();
 
-            foreach (var f in Directory.EnumerateFiles(dir))
+            foreach (var f in s.Files.Names)
             {
                 var ext = Path.GetExtension(f).ToLowerInvariant();
                 var name = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
@@ -73,22 +111,17 @@ namespace StageTourCustomSongs.Library
                 {
                     var stem = StemFromName(name);
                     if (stem == null) continue;
-                    if (ext == ".opus")
-                    {
-                        Plugin.L.LogWarning($"[{s.Title}] {Path.GetFileName(f)}: .opus audio is not supported by the game's audio engine, convert it to .ogg");
-                        continue;
-                    }
                     if (!s.Audio.TryGetValue(stem.Value, out var list)) s.Audio[stem.Value] = list = new List<string>();
                     list.Add(f);
                 }
                 else if ((ext == ".png" || ext == ".jpg" || ext == ".jpeg") && (name == "album" || name == "cover" || name == "albumart"))
                 {
-                    s.AlbumArtPath ??= f;
+                    s.AlbumArtFile ??= f;
                 }
             }
             foreach (var l in s.Audio.Values) l.Sort(StringComparer.OrdinalIgnoreCase);
 
-            var audioId = string.Join("|", s.Audio.OrderBy(k => k.Key).SelectMany(k => k.Value.Select(p => Path.GetFileName(p) + ":" + new FileInfo(p).Length)));
+            var audioId = string.Join("|", s.Audio.OrderBy(k => k.Key).SelectMany(k => k.Value.Select(p => p + ":" + s.Files.Size(p))));
             s.AudioHash = SHA256.HashData(Encoding.UTF8.GetBytes(audioId));
             return s;
         }
@@ -114,6 +147,7 @@ namespace StageTourCustomSongs.Library
             RhythmIsBass = chart.RhythmIsBass;
             HasDrums = chart.Drums != null;
             ProDrums = chart.Drums != null && !chart.Drums.Legacy;
+            HasVocals = chart.Vocals != null;
             HasPads = chart.FourPad != null;
             Bpm = chart.FirstBpm;
             long iniLen = Ini.Long("song_length", 0);
