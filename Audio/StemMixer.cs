@@ -12,42 +12,135 @@ namespace StageTourCustomSongs.Audio
     /// </summary>
     internal static unsafe class StemMixer
     {
-        private const uint MODE_OPENONLY = 0x2000, MODE_ACCURATETIME = 0x4000, MODE_CREATESTREAM = 0x80;
+        private const uint MODE_CREATESAMPLE = 0x100, MODE_ACCURATETIME = 0x4000;
+        private const uint TIMEUNIT_PCMBYTES = 0x4;
         private const int FMT_PCM8 = 1, FMT_PCM16 = 2, FMT_PCM24 = 3, FMT_PCM32 = 4, FMT_PCMFLOAT = 5;
-        private static readonly object Lock = new();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Locks = new();
 
-        public static string GetOrCreateMix(CustomSong song, Stem stem, List<string> files)
+        /// <summary>
+        /// Returns a file FMOD can stream for this stem: the song's own file when possible, otherwise a WAV in the
+        /// cache folder (several files mixed together, or Opus audio decoded).
+        /// </summary>
+        public static string GetPlayable(CustomSong song, Stem stem, List<string> names, IntPtr core)
         {
-            var target = Path.Combine(Plugin.CacheFolder, $"{song.Id}_{stem}.wav".ToLowerInvariant());
-            var newest = files.Max(f => File.GetLastWriteTimeUtc(f));
-            lock (Lock)
+            var prefix = Path.Combine(Plugin.CacheFolder, song.Id);
+            var target = $"{prefix}_{stem}.wav".ToLowerInvariant();
+            lock (Locks.GetOrAdd(target, _ => new object()))
             {
-                if (File.Exists(target) && File.GetLastWriteTimeUtc(target) >= newest) return target;
+                if (File.Exists(target) && File.GetLastWriteTimeUtc(target) >= SourceTime(song, names)) return Used(target);
+                var files = names.Select(n => song.Files.LocalPath(n, prefix)).ToList();
+                if (files.Count == 1)
+                {
+                    if (!OpusFile.IsOpus(files[0])) return song.Files is FolderFiles ? files[0] : Used(files[0]);
+                    try
+                    {
+                        OpusToWav(files[0], target);
+                        return target;
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.L.LogWarning($"[{song.Title}] could not decode {names[0]}: {e.Message}");
+                        return null;
+                    }
+                }
                 try
                 {
                     Plugin.L.LogInfo($"[{song.Title}] mixing {files.Count} {stem} files into one track (first play only)...");
-                    Mix(files, target);
+                    Mix(files, target, core);
                     return target;
                 }
                 catch (Exception e)
                 {
                     Plugin.L.LogWarning($"[{song.Title}] could not mix {stem} files ({e.Message}); using {Path.GetFileName(files[0])} only");
                     try { if (File.Exists(target)) File.Delete(target); } catch { }
-                    return files[0];
+                    var playable = files.Find(f => !OpusFile.IsOpus(f));
+                    return playable;
                 }
             }
         }
 
-        private static void Mix(List<string> files, string target)
+        private static DateTime SourceTime(CustomSong song, List<string> names) =>
+            song.Files is FolderFiles ? names.Max(n => File.GetLastWriteTimeUtc(Path.Combine(song.Folder, n))) : File.GetLastWriteTimeUtc(song.Folder);
+
+        private static string Used(string path)
         {
-            IntPtr core = CustomAudio.CoreSystem();
+            try { File.SetLastAccessTimeUtc(path, DateTime.UtcNow); } catch { }
+            return path;
+        }
+
+        /// <summary>Deletes the audio that has gone unplayed longest once the cache is over its size limit.</summary>
+        public static void TrimCache()
+        {
+            try
+            {
+                long limit = (long)(Math.Max(1, Plugin.CacheLimitGB.Value) * 1024 * 1024 * 1024);
+                var files = new DirectoryInfo(Plugin.CacheFolder).GetFiles("custom_*").OrderBy(f => f.LastAccessTimeUtc).ToList();
+                long total = files.Sum(f => f.Length);
+                foreach (var f in files)
+                {
+                    if (total <= limit || f.LastAccessTimeUtc > DateTime.UtcNow.AddHours(-1)) break;
+                    try { long size = f.Length; f.Delete(); total -= size; } catch (IOException) { } // still playing
+                }
+            }
+            catch (Exception e) { Plugin.Verbose("Cache cleanup: " + e.Message); }
+        }
+
+        private static void OpusToWav(string source, string target)
+        {
+            var tmp = target + ".tmp";
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+            using (var w = new BinaryWriter(fs))
+            {
+                WriteHeader(w, OpusFile.SampleRate, 0);
+                var bytes = Array.Empty<byte>();
+                OpusFile.Decode(source, (pcm, frames) =>
+                {
+                    if (bytes.Length < frames * 4) bytes = new byte[frames * 4];
+                    for (int i = 0; i < frames * 2; i++)
+                    {
+                        short v = (short)Math.Clamp((int)(pcm[i] * 32767f), short.MinValue, short.MaxValue);
+                        bytes[i * 2] = (byte)v; bytes[i * 2 + 1] = (byte)(v >> 8);
+                    }
+                    w.Write(bytes, 0, frames * 4);
+                });
+                w.Flush();
+                int dataBytes = checked((int)(fs.Length - 44));
+                fs.Position = 0;
+                WriteHeader(w, OpusFile.SampleRate, dataBytes);
+            }
+            File.Move(tmp, target, true);
+        }
+
+        private static (float[] pcm, int rate) DecodeOpus(string path)
+        {
+            var data = new float[OpusFile.SampleRate * 2 * 60];
+            int at = 0;
+            OpusFile.Decode(path, (pcm, frames) =>
+            {
+                if (at + frames * 2 > data.Length) Array.Resize(ref data, Math.Max(data.Length * 2, at + frames * 2));
+                Array.Copy(pcm, 0, data, at, frames * 2);
+                at += frames * 2;
+            });
+            Array.Resize(ref data, at);
+            return (data, OpusFile.SampleRate);
+        }
+
+        private static void WriteHeader(BinaryWriter w, int rate, int dataBytes)
+        {
+            w.Write("RIFF"u8); w.Write(36 + dataBytes); w.Write("WAVEfmt "u8);
+            w.Write(16); w.Write((short)1); w.Write((short)2); w.Write(rate); w.Write(rate * 4); w.Write((short)4); w.Write((short)16);
+            w.Write("data"u8); w.Write(dataBytes);
+        }
+
+        private static void Mix(List<string> files, string target, IntPtr core)
+        {
             float[] mix = null;
             int rate = 0;
             long frames = 0;
 
             foreach (var f in files)
             {
-                var (pcm, fileRate) = DecodeStereo(core, f);
+                var (pcm, fileRate) = OpusFile.IsOpus(f) ? DecodeOpus(f) : DecodeStereo(core, f);
                 if (rate == 0) rate = fileRate;
                 if (fileRate != rate) pcm = Resample(pcm, fileRate, rate);
                 if (mix == null || pcm.Length > mix.Length) Array.Resize(ref mix, pcm.Length);
@@ -64,13 +157,7 @@ namespace StageTourCustomSongs.Audio
             using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
             using (var w = new BinaryWriter(fs))
             {
-                int dataBytes = mix.Length * 2;
-                w.Write(new[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F' });
-                w.Write(36 + dataBytes);
-                w.Write(new[] { (byte)'W', (byte)'A', (byte)'V', (byte)'E', (byte)'f', (byte)'m', (byte)'t', (byte)' ' });
-                w.Write(16); w.Write((short)1); w.Write((short)2); w.Write(rate); w.Write(rate * 4); w.Write((short)4); w.Write((short)16);
-                w.Write(new[] { (byte)'d', (byte)'a', (byte)'t', (byte)'a' });
-                w.Write(dataBytes);
+                WriteHeader(w, rate, mix.Length * 2);
                 var buf = new byte[65536];
                 int bi = 0;
                 for (int i = 0; i < mix.Length; i++)
@@ -88,7 +175,9 @@ namespace StageTourCustomSongs.Audio
         /// <summary>Decodes a file with FMOD into interleaved stereo float samples.</summary>
         private static (float[] pcm, int rate) DecodeStereo(IntPtr core, string path)
         {
-            int r = CustomAudio.Native.FMOD_System_CreateSound(core, CustomAudio.Utf8Path(path), MODE_OPENONLY | MODE_ACCURATETIME | MODE_CREATESTREAM, IntPtr.Zero, out var snd);
+            // The game's FMOD build doesn't export FMOD_Sound_ReadData, so the file is decoded fully
+            // into an in-memory PCM sample and read through Sound::lock instead.
+            int r = CustomAudio.Native.FMOD_System_CreateSound(core, CustomAudio.Utf8Path(path), MODE_CREATESAMPLE | MODE_ACCURATETIME, IntPtr.Zero, out var snd);
             if (r != 0) throw new IOException($"FMOD could not open {Path.GetFileName(path)} (error {r})");
             try
             {
@@ -97,28 +186,32 @@ namespace StageTourCustomSongs.Audio
                 int bytesPerSample = Math.Max(1, bits / 8);
                 if (channels < 1) channels = 1;
 
-                CustomAudio.Native.FMOD_Sound_GetLength(snd, out uint pcmFrames, 0x2 /* TIMEUNIT_PCM */);
-                var output = new float[Math.Max(2, (long)pcmFrames * 2 + 4096)];
-                long o = 0;
-                var buffer = new byte[1 << 16];
-                fixed (byte* bp = buffer)
+                CustomAudio.Native.FMOD_Sound_GetLength(snd, out uint pcmBytes, TIMEUNIT_PCMBYTES);
+                if (pcmBytes == 0) throw new InvalidDataException($"{Path.GetFileName(path)} decoded to 0 bytes");
+                r = CustomAudio.Native.FMOD_Sound_Lock(snd, 0, pcmBytes, out var p1, out var p2, out uint l1, out uint l2);
+                if (r != 0) throw new IOException($"FMOD could not read {Path.GetFileName(path)} (lock error {r})");
+                try
                 {
-                    while (true)
+                    long frames = ((long)l1 + l2) / bytesPerSample / channels;
+                    var output = new float[frames * 2];
+                    long o = 0;
+                    void Copy(IntPtr ptr, uint len)
                     {
-                        int res = CustomAudio.Native.FMOD_Sound_ReadData(snd, bp, (uint)buffer.Length, out uint read);
-                        if (read == 0) break;
-                        int samples = (int)read / bytesPerSample;
-                        for (int i = 0; i + channels - 1 < samples; i += channels)
+                        if (ptr == IntPtr.Zero || len == 0) return;
+                        byte* bp = (byte*)ptr;
+                        int samples = (int)(len / (uint)bytesPerSample);
+                        for (int i = 0; i + channels - 1 < samples && o + 1 < output.Length; i += channels)
                         {
-                            if (o + 2 > output.Length) Array.Resize(ref output, output.Length + (1 << 20));
-                            float l = Sample(bp, i, format), rr = channels > 1 ? Sample(bp, i + 1, format) : l;
-                            output[o++] = l; output[o++] = rr;
+                            float left = Sample(bp, i, format), right = channels > 1 ? Sample(bp, i + 1, format) : left;
+                            output[o++] = left; output[o++] = right;
                         }
-                        if (res != 0) break; // FMOD_ERR_FILE_EOF or error
                     }
+                    Copy(p1, l1);
+                    Copy(p2, l2);
+                    if (o != output.Length) Array.Resize(ref output, (int)o);
+                    return (output, (int)Math.Round(freq));
                 }
-                if (o != output.Length) Array.Resize(ref output, (int)o);
-                return (output, (int)Math.Round(freq));
+                finally { CustomAudio.Native.FMOD_Sound_Unlock(snd, p1, p2, l1, l2); }
             }
             finally { CustomAudio.Native.FMOD_Sound_Release(snd); }
         }

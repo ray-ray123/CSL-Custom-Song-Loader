@@ -38,17 +38,19 @@ namespace StageTourCustomSongs.Audio
 
         public static SongAudio Load(CustomSong song, float speed, HashSet<int> excludedStems)
         {
-            var files = new Dictionary<Stem, string>();
-            foreach (var (stem, list) in song.Audio)
-            {
-                if (excludedStems != null && excludedStems.Contains((int)stem)) continue;
-                var path = list.Count == 1 ? list[0] : StemMixer.GetOrCreateMix(song, stem, list);
-                if (path != null) files[stem] = path;
-            }
-            if (files.Count == 0) throw new InvalidOperationException("No playable audio files.");
-
             var studio = RuntimeManager.StudioSystem;
             Check(Native.FMOD_Studio_System_GetCoreSystem(studio.handle, out var core), "getCoreSystem");
+
+            var ready = new ConcurrentDictionary<Stem, string>();
+            var wanted = song.Audio.Where(a => excludedStems == null || !excludedStems.Contains((int)a.Key)).ToList();
+            System.Threading.Tasks.Parallel.ForEach(wanted, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 4 }, a =>
+            {
+                var path = StemMixer.GetPlayable(song, a.Key, a.Value, core);
+                if (path != null) ready[a.Key] = path;
+            });
+            var files = new Dictionary<Stem, string>(ready);
+            if (files.Count == 0) throw new InvalidOperationException("No playable audio files.");
+            System.Threading.Tasks.Task.Run(StemMixer.TrimCache);
 
             int lengthMs = (int)Math.Max(song.LengthMs, files.Values.Max(f => LengthOf(core, f)));
 
@@ -193,14 +195,9 @@ namespace StageTourCustomSongs.Audio
             [DllImport(Dll)] public static extern int FMOD_Sound_GetLength(IntPtr sound, out uint length, uint unit);
             [DllImport(Dll)] public static extern int FMOD_Sound_GetFormat(IntPtr sound, out int type, out int format, out int channels, out int bits);
             [DllImport(Dll)] public static extern int FMOD_Sound_GetDefaults(IntPtr sound, out float frequency, out int priority);
-            [DllImport(Dll)] public static extern int FMOD_Sound_ReadData(IntPtr sound, void* buffer, uint length, out uint read);
-        }
-
-        internal static IntPtr CoreSystem()
-        {
-            var studio = RuntimeManager.StudioSystem;
-            Check(Native.FMOD_Studio_System_GetCoreSystem(studio.handle, out var core), "getCoreSystem");
-            return core;
+            // FMOD_Sound_ReadData is not exported by the game's FMOD build; use Lock/Unlock on a decoded sample.
+            [DllImport(Dll)] public static extern int FMOD_Sound_Lock(IntPtr sound, uint offset, uint length, out IntPtr ptr1, out IntPtr ptr2, out uint len1, out uint len2);
+            [DllImport(Dll)] public static extern int FMOD_Sound_Unlock(IntPtr sound, IntPtr ptr1, IntPtr ptr2, uint len1, uint len2);
         }
 
         internal static byte[] Utf8Path(string s) => Utf8(s);
