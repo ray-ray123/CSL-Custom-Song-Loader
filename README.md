@@ -33,7 +33,7 @@ A [BepInEx](https://github.com/BepInEx/BepInEx) plugin that loads **Clone Hero /
 
 1. **Install BepInEx.** Extract BepInEx 6 IL2CPP into the game folder: in Steam, right-click STAGE TOUR > *Manage* > *Browse local files*. `BepInEx\`, `dotnet\` and `winhttp.dll` should sit next to `StageTour.exe`.
 2. **Run the game once** from Steam. The first launch takes a few minutes while BepInEx sets itself up. Close the game when you reach the menu.
-3. **Install the mod.** Download the latest release from the [Releases page](../../releases) and extract it into the game folder, so you have:
+3. **Install the mod.** Download the latest release from the [Releases page](../../releases) and extract it into `STAGE TOUR\BepInEx\plugins`, so you have:
    ```
    STAGE TOUR\BepInEx\plugins\StageTourCustomSongs\StageTourCustomSongs.dll
    ```
