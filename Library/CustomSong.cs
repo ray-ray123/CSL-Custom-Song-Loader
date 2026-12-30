@@ -15,6 +15,8 @@ namespace StageTourCustomSongs.Library
     public sealed class CustomSong
     {
         public string Id;
+        /// <summary>Id from the path inside the song folder. Differs from Id only when another song folder has the same path.</summary>
+        public string BaseId;
         /// <summary>Song folder or .sng file.</summary>
         public string Folder => Files.Source;
         public SongFiles Files;
@@ -101,7 +103,7 @@ namespace StageTourCustomSongs.Library
 
             // Stable id: based on the folder path relative to the library root, so scores/favourites survive restarts.
             var rel = Path.GetRelativePath(libraryRoot, source).Replace('\\', '/').ToLowerInvariant();
-            s.Id = "custom_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(rel))).Substring(0, 16).ToLowerInvariant();
+            s.Id = s.BaseId = IdFor(rel);
 
             foreach (var f in s.Files.Names)
             {
@@ -123,7 +125,24 @@ namespace StageTourCustomSongs.Library
 
             var audioId = string.Join("|", s.Audio.OrderBy(k => k.Key).SelectMany(k => k.Value.Select(p => p + ":" + s.Files.Size(p))));
             s.AudioHash = SHA256.HashData(Encoding.UTF8.GetBytes(audioId));
+            WholeSongToBacking(s.Audio);
             return s;
+        }
+
+        private static string IdFor(string path) =>
+            "custom_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(path))).Substring(0, 16).ToLowerInvariant();
+
+        /// <summary>Gives a song its own id, for when another song folder has one at the same path inside it.</summary>
+        public void UseOwnId() => Id = IdFor("duplicate|" + Folder.Replace('\\', '/').ToLowerInvariant());
+
+        /// <summary>
+        /// Many songs have the whole mix in a single guitar.ogg. The game mutes the player's stem on a missed note,
+        /// which would silence everything, so a lone stem plays as the backing track, which is never muted.
+        /// </summary>
+        private static void WholeSongToBacking(Dictionary<Stem, List<string>> audio)
+        {
+            var stems = audio.Keys.Where(k => k != Stem.Crowd).ToList();
+            if (stems.Count == 1 && audio.Remove(stems[0], out var files)) audio[Stem.BackingTrack] = files;
         }
 
         private static Stem? StemFromName(string n)
@@ -153,6 +172,37 @@ namespace StageTourCustomSongs.Library
             long iniLen = Ini.Long("song_length", 0);
             LengthMs = iniLen > 0 ? iniLen : Math.Max(1000, chart.EndUs / 1000);
             if (PreviewStartMs <= 0) PreviewStartMs = Math.Max(0, LengthMs / 3);
+        }
+    }
+
+    /// <summary>Decides what happens to songs that sit at the same path in two song folders.</summary>
+    public sealed class SongIds
+    {
+        private readonly HashSet<string> _paths, _used;
+        private readonly bool _allowDuplicates;
+
+        /// <summary>Takes the songs that are already loaded. Drops extra versions from the list if they are no longer allowed.</summary>
+        public SongIds(List<CustomSong> loaded, bool allowDuplicates)
+        {
+            _allowDuplicates = allowDuplicates;
+            if (!allowDuplicates)
+            {
+                var kept = loaded.Where(s => s.Id == s.BaseId).Select(s => s.BaseId).ToHashSet();
+                loaded.RemoveAll(s => s.Id != s.BaseId && !kept.Add(s.BaseId));
+            }
+            _paths = loaded.Select(s => s.BaseId).ToHashSet();
+            _used = loaded.Select(s => s.Id).ToHashSet();
+        }
+
+        /// <summary>False if the song should be skipped. A second version of a song gets its own id.</summary>
+        public bool Accept(CustomSong song)
+        {
+            if (!_paths.Add(song.BaseId))
+            {
+                if (!_allowDuplicates) return false;
+                if (_used.Contains(song.Id)) song.UseOwnId();
+            }
+            return _used.Add(song.Id);
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -142,20 +142,19 @@ namespace StageTourCustomSongs.Library
         private static List<(CustomSong song, SongEntry entry)> CreateEntries(ScanResult scan, Action<string> report)
         {
             var created = new List<(CustomSong, SongEntry)>();
-            var taken = scan.Unchanged.ToDictionary(s => s.Id, s => s.Folder);
+            var ids = new SongIds(scan.Unchanged, Plugin.AllowDuplicateSongs.Value);
             int done = 0, total = scan.Parsed.Count;
             foreach (var (song, chart) in scan.Parsed.OrderBy(p => p.song.Artist).ThenBy(p => p.song.Title).ThenBy(p => p.song.Folder))
             {
                 if (++done % 25 == 0) report?.Invoke($"Adding songs: {done} of {total}");
-                if (taken.TryGetValue(song.Id, out var other))
+                if (!ids.Accept(song))
                 {
-                    Plugin.L.LogWarning($"Skipping '{song.Folder}': a song at the same relative path was already loaded from another folder ({other}).");
+                    Plugin.L.LogWarning($"Skipping '{song.Folder}': another song folder has a song at the same path (AllowDuplicateSongs is off).");
                     continue;
                 }
                 try
                 {
                     created.Add((song, GameSongFactory.CreateEntry(song, Plugin.ComputeRatings.Value ? chart : null)));
-                    taken[song.Id] = song.Folder;
                     Plugin.Verbose($"Added '{song.Artist} - {song.Title}' ({song.Id}) instruments: " +
                                    $"{(song.HasGuitar ? "guitar " : "")}{(song.HasRhythm ? (song.RhythmIsBass ? "bass " : "rhythm ") : "")}{(song.HasDrums ? (song.ProDrums ? "pro-drums " : "drums ") : "")}{(song.HasVocals ? "vocals " : "")}{(song.HasPads ? "pads" : "")}");
                 }
