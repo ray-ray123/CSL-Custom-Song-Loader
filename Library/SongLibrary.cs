@@ -22,6 +22,8 @@ namespace StageTourCustomSongs.Library
     internal static class SongLibrary
     {
         private static readonly ConcurrentDictionary<string, CustomSong> Songs = new();
+        /// <summary>Songs taken off the list since startup. A menu or the song being played can still ask for them.</summary>
+        private static readonly ConcurrentDictionary<string, CustomSong> Retired = new();
         private static readonly ConcurrentDictionary<string, SongEntry> Entries = new();
         private static readonly ConcurrentDictionary<string, SongNode> Nodes = new();
         private static readonly ConcurrentDictionary<string, Texture2D> Art = new();
@@ -33,8 +35,8 @@ namespace StageTourCustomSongs.Library
         private static Il2CppSystem.Collections.Generic.SortedDictionary<string, Il2CppSystem.Collections.Generic.List<string>> _genres;
 
         public static int Count => Songs.Count;
-        public static bool IsCustom(string id) => id != null && Songs.ContainsKey(id);
-        public static CustomSong Get(string id) => id != null && Songs.TryGetValue(id, out var s) ? s : null;
+        public static bool IsCustom(string id) => Get(id) != null;
+        public static CustomSong Get(string id) => id != null && (Songs.TryGetValue(id, out var s) || Retired.TryGetValue(id, out s)) ? s : null;
 
         // ------------------------------------------------------------------ startup
 
@@ -82,6 +84,11 @@ namespace StageTourCustomSongs.Library
         private static ScanResult Scan(Action<string> report)
         {
             var result = new ScanResult();
+            if (!Plugin.CustomSongsEnabled.Value)
+            {
+                Plugin.L.LogInfo("Custom songs are turned off (Settings > Songs, or CustomSongsEnabled in the config)");
+                return result;
+            }
             var sources = new List<(string source, string root)>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
@@ -245,10 +252,11 @@ namespace StageTourCustomSongs.Library
 
                 foreach (var id in Songs.Keys.Where(id => !keep.Contains(id)).ToList())
                 {
-                    Songs.TryRemove(id, out _); Entries.TryRemove(id, out _); Nodes.TryRemove(id, out _); Art.TryRemove(id, out _);
+                    if (Songs.TryRemove(id, out var gone)) Retired[id] = gone;
+                    Entries.TryRemove(id, out _); Nodes.TryRemove(id, out _); Art.TryRemove(id, out _);
                     lock (ArtFailed) ArtFailed.Remove(id);
                 }
-                foreach (var (song, entry) in created) { Songs[song.Id] = song; Entries[song.Id] = entry; }
+                foreach (var (song, entry) in created) { Songs[song.Id] = song; Entries[song.Id] = entry; Retired.TryRemove(song.Id, out _); }
 
                 // Filter buttons that already exist still point at the old list's filters.
                 foreach (var b in Resources.FindObjectsOfTypeAll<FilterButton>())
@@ -264,7 +272,7 @@ namespace StageTourCustomSongs.Library
             if (removed > 0) parts.Add($"{removed:N0} removed");
             if (fresh + updated + removed == 0) parts.Add("nothing changed");
             if (scan.Skipped > 0) parts.Add($"{scan.Skipped:N0} could not be loaded");
-            Status = string.Join(", ", parts);
+            Status = Plugin.CustomSongsEnabled.Value ? string.Join(", ", parts) : "Custom songs are turned off";
             Plugin.L.LogInfo($"Rescan finished in {sw.ElapsedMilliseconds} ms: {Status}");
         }
 
