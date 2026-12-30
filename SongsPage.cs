@@ -217,6 +217,14 @@ namespace StageTourCustomSongs
             Header("Library");
             Button("Scan for songs", () => { _notice = null; Plugin.ReloadConfig(); SongLibrary.StartRescan(); ShowMain(false); });
             _status = Header(_shownStatus = StatusText());
+            Button("Same song in two folders: " + (Plugin.AllowDuplicateSongs.Value ? "show both" : "show one"), () =>
+            {
+                if (Busy()) return;
+                Plugin.AllowDuplicateSongs.Value = !Plugin.AllowDuplicateSongs.Value; // also saves the config file
+                _notice = null;
+                SongLibrary.StartRescan();
+                ShowMain(false);
+            });
             Header("Song folders");
             Button("Add a folder", () => { _notice = null; ShowBrowser(null); });
             var folders = Plugin.SongFolders();

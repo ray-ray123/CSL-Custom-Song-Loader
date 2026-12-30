@@ -15,7 +15,7 @@ namespace StageTourCustomSongs
     {
         public const string Guid = "community.stagetour.customsongs";
         public const string Name = "Stage Tour Custom Songs";
-        public const string Version = "0.2.1";
+        public const string Version = "0.2.2";
 
         internal static ManualLogSource L;
         internal static int MainThreadId;
@@ -29,6 +29,7 @@ namespace StageTourCustomSongs
         internal static ConfigEntry<bool> DumpOfficialChart;
 
         internal static ConfigEntry<string> ExtraSongFolders;
+        internal static ConfigEntry<bool> AllowDuplicateSongs;
         internal static ConfigEntry<float> CacheLimitGB;
         internal static ConfigEntry<bool> LetterJumpEnabled;
         internal static string ResolvedSongsFolder;
@@ -49,6 +50,9 @@ namespace StageTourCustomSongs
                 "More folders to load songs from, separated by ; (for example an existing Clone Hero or YARG library: " +
                 "C:\\Games\\Clone Hero\\Songs;D:\\Songs). Sub-folders are scanned too. Leave empty to only use SongsFolder. " +
                 "You can also add and remove these in the game: Settings > Songs.");
+            AllowDuplicateSongs = Config.Bind("General", "AllowDuplicateSongs", true,
+                "When two song folders hold a song at the same path inside them (for example Rock\\My Song in both), load both versions. " +
+                "Turn off to only load one of them. You can also change this in the game: Settings > Songs.");
             CacheLimitGB = Config.Bind("Audio", "CacheLimitGB", 10f,
                 "Opus songs, .sng songs and songs with several files per instrument are unpacked into BepInEx\\cache the first time they play. " +
                 "The songs you have not played for longest are removed from there once it grows past this size.");
