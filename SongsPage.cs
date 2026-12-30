@@ -78,7 +78,7 @@ namespace StageTourCustomSongs
         }
 
         private static string StatusText() =>
-            _notice ?? (SongLibrary.Status.Length > 0 ? Shorten(SongLibrary.Status, 60) : $"{SongLibrary.Count:N0} custom songs loaded");
+            _notice ?? (SongLibrary.Status.Length == 0 && !Plugin.CustomSongsEnabled.Value ? "Custom songs are turned off" : SongLibrary.Status.Length > 0 ? Shorten(SongLibrary.Status, 60) : $"{SongLibrary.Count:N0} custom songs loaded");
 
         // ------------------------------------------------------------------ building
 
@@ -215,16 +215,10 @@ namespace StageTourCustomSongs
         {
             Begin();
             Header("Library");
+            Toggle("Custom songs: ", Plugin.CustomSongsEnabled, "on", "off");
             Button("Scan for songs", () => { _notice = null; Plugin.ReloadConfig(); SongLibrary.StartRescan(); ShowMain(false); });
             _status = Header(_shownStatus = StatusText());
-            Button("Same song in two folders: " + (Plugin.AllowDuplicateSongs.Value ? "show both" : "show one"), () =>
-            {
-                if (Busy()) return;
-                Plugin.AllowDuplicateSongs.Value = !Plugin.AllowDuplicateSongs.Value; // also saves the config file
-                _notice = null;
-                SongLibrary.StartRescan();
-                ShowMain(false);
-            });
+            Toggle("Same song in two folders: ", Plugin.AllowDuplicateSongs, "show both", "show one");
             Header("Song folders");
             Button("Add a folder", () => { _notice = null; ShowBrowser(null); });
             var folders = Plugin.SongFolders();
@@ -241,6 +235,17 @@ namespace StageTourCustomSongs
             }
             End(selectFirst);
         }
+
+        /// <summary>A button that flips a setting and updates the song list.</summary>
+        private static void Toggle(string label, BepInEx.Configuration.ConfigEntry<bool> setting, string on, string off) =>
+            Button(label + (setting.Value ? on : off), () =>
+            {
+                if (Busy()) return;
+                setting.Value = !setting.Value; // also saves the config file
+                _notice = null;
+                SongLibrary.StartRescan();
+                ShowMain(false);
+            });
 
         private static void ShowRemove(string folder)
         {
